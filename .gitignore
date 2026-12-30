@@ -1,0 +1,4 @@
+# Harmus stores sessions and traces in ~/.harmus, but when run with the
+# repository as the working directory (e.g. CI verification steps) it may
+# create a local .harmus/ as well. Keep test residue out of the tap.
+.harmus/
