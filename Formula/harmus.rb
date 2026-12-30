@@ -39,13 +39,15 @@ class Harmus < Formula
   end
 
   def install
-    # The launcher resolves the bundled runtime under lib/ relative to its own
-    # real location, so the archive tree is kept intact inside libexec and
-    # only the three commands are symlinked into bin.
+    # The launcher finds the bundled runtime and CLI next to its own real path
+    # (bin/ and lib/ are siblings in the archive), so the tree is kept intact
+    # inside libexec. bin holds wrappers that exec the real binaries rather
+    # than symlinks to them: the launcher reads its path without resolving
+    # symlinks on macOS, which would point it at the Homebrew prefix instead.
     libexec.install Dir["*"]
 
     %w[harmus harmus-core harmus-tui].each do |name|
-      bin.install_symlink libexec/"bin/#{name}"
+      bin.write_exec_script libexec/"bin/#{name}"
     end
 
     # Completions and license notices: the originals stay in the libexec tree

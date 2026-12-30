@@ -70,6 +70,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Homebrew is preinstalled on GitHub-hosted runners, but the Ubuntu
+      # images ship it without adding it to PATH.
+      - name: Put Homebrew on PATH
+        run: |
+          if ! command -v brew >/dev/null 2>&1; then
+            eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+            {
+              echo "HOMEBREW_PREFIX=$HOMEBREW_PREFIX"
+              echo "HOMEBREW_CELLAR=$HOMEBREW_CELLAR"
+              echo "HOMEBREW_REPOSITORY=$HOMEBREW_REPOSITORY"
+            } >> "$GITHUB_ENV"
+            echo "$HOMEBREW_PREFIX/bin" >> "$GITHUB_PATH"
+            echo "$HOMEBREW_PREFIX/sbin" >> "$GITHUB_PATH"
+          fi
+
       - name: Run the update script
         id: update
         env:
@@ -97,10 +112,10 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "branch=update/${{ matrix.formula }}-$version" >> "$GITHUB_OUTPUT"
 
-      # Homebrew is preinstalled on GitHub-hosted runners. The checkout is
-      # exposed as the tap fumaly/tap so that brew style/audit can see the
-      # updated formula, and the tap is trusted so that brew may load its
-      # formulae non-interactively (Homebrew 6 and newer ask otherwise).
+      # The checkout is exposed as the tap fumaly/tap so that brew style/audit
+      # can see the updated formula, and the tap is trusted so that brew may
+      # load its formulae non-interactively (Homebrew 6 and newer ask
+      # otherwise).
       - name: Expose the checkout as the tap
         if: steps.update.outputs.code == '0'
         run: |
