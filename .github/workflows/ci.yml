@@ -1,0 +1,143 @@
+name: CI
+
+# Checks every formula the commit touches: style and strict audit on Linux,
+# then an install from the formula on Linux and macOS runners. Each
+# formula's own test block runs via brew test; harmus additionally has
+# runtime checks (the three version commands, and harmus doctor
+# recognising the Homebrew installation).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "Formula/**"
+      - "scripts/**"
+      - ".github/workflows/**"
+  pull_request:
+    paths:
+      - "Formula/**"
+      - "scripts/**"
+      - ".github/workflows/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changed:
+    name: Changed formulae
+    runs-on: ubuntu-latest
+    outputs:
+      formulae: ${{ steps.list.outputs.formulae }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Determine the changed formulae
+        id: list
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          EVENT_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          base=""
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            git fetch --no-tags origin "+refs/heads/$BASE_REF:refs/remotes/origin/$BASE_REF"
+            base="refs/remotes/origin/$BASE_REF"
+          elif git cat-file -e "$EVENT_BEFORE^{commit}" 2>/dev/null; then
+            base="$EVENT_BEFORE"
+          fi
+          names=""
+          if [ -n "$base" ]; then
+            names=$(git diff --name-only "$base" "$GITHUB_SHA" -- 'Formula/*.rb' \
+              | sed -nE 's|^Formula/(.+)\.rb$|\1|p' | sort -u)
+          fi
+          # First push of the repository, an unusable base, or no formula
+          # changes: fall back to checking every formula.
+          if [ -z "$names" ]; then
+            names=$(find Formula -maxdepth 1 -name '*.rb' -printf '%f\n' | sed 's/\.rb$//' | sort)
+          fi
+          formulae=$(echo "$names" | jq -Rsc 'split("\n") | map(select(length > 0))')
+          echo "Formulae: $formulae"
+          echo "formulae=$formulae" >> "$GITHUB_OUTPUT"
+
+  audit:
+    name: brew style + audit
+    needs: changed
+    runs-on: ubuntu-latest
+    env:
+      FORMULAE: ${{ needs.changed.outputs.formulae }}
+      HOMEBREW_GITHUB_API_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # Homebrew is preinstalled on GitHub-hosted runners. The checkout is
+      # exposed as the tap fumaly/tap so that brew can see the formulae,
+      # and the tap is trusted so that brew may load them non-interactively
+      # (Homebrew 6 and newer ask for confirmation otherwise).
+      - name: Expose the checkout as the tap
+        run: |
+          tap_dir="$(brew --repository)/Library/Taps/fumaly/homebrew-tap"
+          mkdir -p "$(dirname "$tap_dir")"
+          ln -sfn "$GITHUB_WORKSPACE" "$tap_dir"
+          brew trust fumaly/tap
+
+      - name: brew style
+        run: brew style fumaly/tap
+
+      - name: brew audit --strict --online
+        run: |
+          set -euo pipefail
+          for formula in $(jq -r '.[]' <<< "$FORMULAE"); do
+            brew audit --strict --online "fumaly/tap/$formula"
+          done
+
+  install:
+    name: brew install (${{ matrix.os }})
+    needs: changed
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        formula: ${{ fromJSON(needs.changed.outputs.formulae) }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Expose the checkout as the tap and trust it
+        run: |
+          tap_dir="$(brew --repository)/Library/Taps/fumaly/homebrew-tap"
+          mkdir -p "$(dirname "$tap_dir")"
+          ln -sfn "$GITHUB_WORKSPACE" "$tap_dir"
+          brew trust fumaly/tap
+
+      - name: brew install --build-from-source
+        run: brew install --build-from-source "Formula/${{ matrix.formula }}.rb"
+
+      # Formula-specific runtime checks. Other formulae assert their own
+      # behaviour in their `test do` blocks (the brew test step below);
+      # harmus additionally promises that `harmus doctor` recognises the
+      # Homebrew installation, which its test block cannot check.
+      - name: Verify the installed harmus binaries
+        if: matrix.formula == 'harmus'
+        run: |
+          set -euo pipefail
+          version=$(sed -n -E 's/^[[:space:]]*version "([^"]+)".*/\1/p' \
+            "Formula/harmus.rb" | head -1)
+          echo "Expecting harmus $version"
+          harmus --version | grep -F "$version"
+          harmus-core version | grep -F "$version"
+          harmus-tui version | grep -F "$version"
+          # doctor exits non-zero when no model is configured; we only need
+          # it to recognise the installation as Homebrew.
+          doctor=$(harmus doctor || true)
+          echo "$doctor"
+          echo "$doctor" | grep -i homebrew \
+            || { echo "::error::harmus doctor did not identify a Homebrew install"; exit 1; }
+
+      - name: brew test
+        run: brew test "fumaly/tap/${{ matrix.formula }}"

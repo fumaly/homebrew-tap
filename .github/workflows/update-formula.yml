@@ -1,0 +1,152 @@
+name: Update formulae
+
+# Checks every formula in Formula/ against its upstream GitHub release and
+# opens a pull request per formula that needs an update. The update itself
+# (checksums, asset names, version) is done by scripts/update-formula.sh;
+# this workflow only discovers formulae, runs the checks Homebrew provides,
+# commits, and opens the pull requests.
+#
+# No long-lived secrets are used: the job-scoped GITHUB_TOKEN is enough.
+
+on:
+  workflow_dispatch:
+    inputs:
+      formula:
+        description: "Formula to update (name), or 'all' (default: all)"
+        required: false
+        default: "all"
+      version:
+        description: "Release tag to update to (default: latest stable release)"
+        required: false
+        default: ""
+  schedule:
+    # Every Monday, 06:30 UTC.
+    - cron: "30 6 * * 1"
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: update-formulae
+  cancel-in-progress: false
+
+jobs:
+  formulae:
+    name: Discover formulae
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.discover.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: List formulae to check
+        id: discover
+        env:
+          FORMULA: ${{ github.event.inputs.formula || 'all' }}
+        run: |
+          set -euo pipefail
+          names=$(find Formula -maxdepth 1 -name '*.rb' -printf '%f\n' | sed 's/\.rb$//' | sort)
+          if [ "$FORMULA" != "all" ]; then
+            if ! grep -qx "$FORMULA" <<<"$names"; then
+              echo "::error::no formula named '$FORMULA' in Formula/"
+              exit 1
+            fi
+            names="$FORMULA"
+          fi
+          matrix=$(echo "$names" | jq -Rsc 'split("\n") | map(select(length > 0))')
+          echo "Checking: $matrix"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+  update:
+    name: Update ${{ matrix.formula }}
+    needs: formulae
+    if: needs.formulae.outputs.matrix != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        formula: ${{ fromJSON(needs.formulae.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run the update script
+        id: update
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FORMULA: ${{ matrix.formula }}
+          TAG: ${{ github.event.inputs.version || '' }}
+        run: |
+          set -uo pipefail
+          # Exit codes: 0 updated, 2 already up to date, anything else fatal.
+          ./scripts/update-formula.sh "$FORMULA" ${TAG:+"$TAG"} > "$RUNNER_TEMP/update.txt" 2>&1
+          code=$?
+          cat "$RUNNER_TEMP/update.txt"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          if [ "$code" -ne 0 ] && [ "$code" -ne 2 ]; then exit "$code"; fi
+          exit 0
+
+      - name: Collect result
+        id: result
+        if: steps.update.outputs.code == '0'
+        run: |
+          set -euo pipefail
+          version=$(sed -n -E 's/^[[:space:]]*version "([^"]+)".*/\1/p' \
+            "Formula/${{ matrix.formula }}.rb" | head -1)
+          [ -n "$version" ] || { echo "::error::cannot read updated version"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "branch=update/${{ matrix.formula }}-$version" >> "$GITHUB_OUTPUT"
+
+      # Homebrew is preinstalled on GitHub-hosted runners. The checkout is
+      # exposed as the tap fumaly/tap so that brew style/audit can see the
+      # updated formula, and the tap is trusted so that brew may load its
+      # formulae non-interactively (Homebrew 6 and newer ask otherwise).
+      - name: Expose the checkout as the tap
+        if: steps.update.outputs.code == '0'
+        run: |
+          tap_dir="$(brew --repository)/Library/Taps/fumaly/homebrew-tap"
+          mkdir -p "$(dirname "$tap_dir")"
+          ln -sfn "$GITHUB_WORKSPACE" "$tap_dir"
+          brew trust fumaly/tap
+
+      - name: brew style
+        if: steps.update.outputs.code == '0'
+        run: brew style fumaly/tap
+
+      - name: brew audit
+        if: steps.update.outputs.code == '0'
+        env:
+          HOMEBREW_GITHUB_API_TOKEN: ${{ github.token }}
+        run: brew audit --strict --online "fumaly/tap/${{ matrix.formula }}"
+
+      - name: Commit and open a pull request
+        if: steps.update.outputs.code == '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORMULA: ${{ matrix.formula }}
+          VERSION: ${{ steps.result.outputs.version }}
+          BRANCH: ${{ steps.result.outputs.branch }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add "Formula/$FORMULA.rb"
+          git commit -m "$FORMULA $VERSION"
+          git push --force origin "$BRANCH"
+          open_prs=$(gh pr list --head "$BRANCH" --state open --json number --jq 'length')
+          if [ "$open_prs" -gt 0 ]; then
+            echo "A pull request for $BRANCH is already open; branch force-pushed with the latest run."
+          else
+            {
+              echo "Automated update of \`$FORMULA\` from the update-formula workflow."
+              echo
+              echo "The updater script verified every referenced archive against the"
+              echo "published checksums before rewriting the formula."
+              echo
+              echo '```'
+              cat "$RUNNER_TEMP/update.txt"
+              echo '```'
+            } > "$RUNNER_TEMP/pr-body.md"
+            gh pr create --title "$FORMULA $VERSION" --body-file "$RUNNER_TEMP/pr-body.md"
+          fi
