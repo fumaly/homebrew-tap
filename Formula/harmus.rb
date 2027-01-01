@@ -10,31 +10,31 @@
 #
 # Note on versions: the release tag can trail the product version. The v1.0
 # release ships archives named harmus-v1.0.0-*.tar.gz and the binaries report
-# 1.0.0, so the formula version is 1.0.0 while the download path contains the
-# v1.0 tag. The update script derives the version from the published archive
-# names, never from the tag alone.
+# 1.0.0, so the formula keeps an explicit version line while the download path
+# contains the v1.0 tag. When the tag and archive version match, the version
+# line is omitted and Homebrew scans it from the URL. The update script derives
+# the version from the published archive names, never from the tag alone.
 class Harmus < Formula
   desc "Terminal coding agent with a Rust engine, OpenTUI, and TypeScript CLI"
   homepage "https://github.com/fumaly/harmus"
-  version "1.0.0"
   license "MIT"
 
   on_macos do
     # Upstream publishes no macOS x86-64 archive: Intel Macs are deliberately
     # unsupported rather than pointed at a target that does not exist.
     if Hardware::CPU.arm?
-      url "https://github.com/fumaly/harmus/releases/download/v1.0/harmus-v1.0.0-macos-arm64.tar.gz"
-      sha256 "2ed305e719077237fe2d5353780ccef93bc2c04ac56141ee7cba8a2b93bf7759"
+      url "https://github.com/fumaly/harmus/releases/download/v1.1.1/harmus-v1.1.1-macos-arm64.tar.gz"
+      sha256 "31533d38d3f77ee39d716876315ab019691643b0eed5b1b2e8b3237b700100ec"
     end
   end
 
   on_linux do
     if Hardware::CPU.intel?
-      url "https://github.com/fumaly/harmus/releases/download/v1.0/harmus-v1.0.0-linux-x64.tar.gz"
-      sha256 "04fd79898a0043843f1020f2308a4f289e8db2bf6a7488e0ab4c7a7f45a67c5f"
+      url "https://github.com/fumaly/harmus/releases/download/v1.1.1/harmus-v1.1.1-linux-x64.tar.gz"
+      sha256 "5d69a1a9ac456b60de98ea79e00716df02b9724a90fdff9972a3424792facaff"
     else
-      url "https://github.com/fumaly/harmus/releases/download/v1.0/harmus-v1.0.0-linux-arm64.tar.gz"
-      sha256 "ba4e645675c65632922bef650d9c4f24419a7f986edf7d663dbd8c81409b6f00"
+      url "https://github.com/fumaly/harmus/releases/download/v1.1.1/harmus-v1.1.1-linux-arm64.tar.gz"
+      sha256 "ae3999bd99a9126990844720f75ce2a59ea1a308a18114a2ea74c4ec8c2e0e30"
     end
   end
 
