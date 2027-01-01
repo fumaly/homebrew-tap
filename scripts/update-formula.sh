@@ -79,7 +79,12 @@ REPO="$(grep -m1 -oE 'https://github.com/[^/" ]+/[^/" ]+/releases/download' "${F
 [[ -n "${REPO}" ]] || die "no GitHub release url found in Formula/${FORMULA}.rb"
 
 CURRENT_VERSION="$(sed -n -E 's/^[[:space:]]*version "([^"]+)".*/\1/p' "${FORMULA_FILE}" | head -1)"
-[[ -n "${CURRENT_VERSION}" ]] || die "Formula/${FORMULA}.rb has no version line"
+if [[ -z "${CURRENT_VERSION}" ]]
+then
+  CURRENT_VERSION="$(grep -m1 -oE "${FORMULA}-v?[0-9][^-]*-[a-z0-9]+-[a-z0-9]+\.tar\.gz" "${FORMULA_FILE}" |
+    sed -E "s/^${FORMULA}-v?([0-9][^-]*)-.*/\1/")"
+fi
+[[ -n "${CURRENT_VERSION}" ]] || die "cannot determine the current version in Formula/${FORMULA}.rb"
 
 # --- 2. The release to update to ----------------------------------------------
 
@@ -209,7 +214,7 @@ done <<<"${TARGETS}"
 
 # --- 6. Rewrite the formula --------------------------------------------------------
 
-NEW_VERSION="${NEW_VERSION}" perl - "${FORMULA_FILE}" "${MAP_FILE}" <<'PERL'
+NEW_VERSION="${NEW_VERSION}" TAG="${TAG}" perl - "${FORMULA_FILE}" "${MAP_FILE}" <<'PERL'
 my ($file, $map_file) = @ARGV;
 open my $map, '<', $map_file or die "cannot open $map_file: $!";
 my (%url, %sha);
@@ -225,9 +230,22 @@ open my $in, '<', $file or die "cannot open $file: $!";
 my @lines = <$in>;
 close $in;
 
+my $tag_version = $ENV{TAG};
+$tag_version =~ s/^v//;
+my $write_version = $tag_version ne $ENV{NEW_VERSION};
+my $has_version = grep { /^\s*version "[^"]*"\s*$/ } @lines;
+if ($write_version && !$has_version) {
+    for my $i (0..$#lines) {
+        if ($lines[$i] =~ /^\s*license /) {
+            splice @lines, $i + 1, 0, "  version \"$ENV{NEW_VERSION}\"\n";
+            last;
+        }
+    }
+}
+
 my $pending;
 for my $line (@lines) {
-    if ($line =~ /^(\s*)version "[^"]*"\s*$/) {
+    if ($write_version && $line =~ /^(\s*)version "[^"]*"\s*$/) {
         $line = "$1version \"$ENV{NEW_VERSION}\"\n";
     }
     elsif ($line =~ /^(\s*)url "https:\/\/github\.com\/[^"]+-([a-z0-9]+-[a-z0-9]+)\.tar\.gz"\s*$/) {
@@ -242,6 +260,8 @@ for my $line (@lines) {
         undef $pending;
     }
 }
+
+@lines = grep { !/^\s*version "[^"]*"\s*$/ } @lines if !$write_version;
 
 open my $out, '>', $file or die "cannot write $file: $!";
 print {$out} @lines;
